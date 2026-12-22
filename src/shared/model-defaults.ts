@@ -8,6 +8,7 @@ export const agentModels: Partial<Record<ModelProvider, string>> = {
   cerebras: 'qwen-3.8-27b',
   'cloudflare-ai-gateway': 'gpt-6.1-sol',
   'cloudflare-workers-ai': '@cf/zai-org/glm-5.3',
+  'command-code': 'claude-sonnet-5-5',
   deepseek: 'deepseek-flash',
   fireworks: 'accounts/fireworks/models/kimi-k3',
   google: 'gemini-4-hydrogen',
@@ -45,6 +46,7 @@ export const agentModels: Partial<Record<ModelProvider, string>> = {
 export const memoryModels: Partial<Record<ModelProvider, string>> = {
   openai: 'gpt-6-luna',
   anthropic: 'claude-haiku-5-5',
+  'command-code': 'deepseek/deepseek-v4.1-flash',
   openrouter: 'openai/gpt-6-luna',
   hostinger: 'gpt-6-luna',
   google: 'gemini-3.8-flash',

@@ -2,6 +2,22 @@
 
 Releases from before the rename to Nod are the `desktop-v*` [GitHub releases](https://github.com/n8n-io/nod/releases).
 
+## 0.11.3 - 2026-12-22
+
+### Features
+
+- **models:** Add Command Code as a provider, with one stable session header per conversation, live model discovery, bundled prices and thinking levels, and its documented error kinds.
+
+[Full changelog](https://github.com/n8n-io/nod/compare/nod-v0.11.2...43e6eafbffddec38388bb2b2727326b2899d75fd)
+
+<details>
+<summary>Build details</summary>
+
+Source: `43e6eafbffddec38388bb2b2727326b2899d75fd`
+Previous release: `nod-v0.11.2`
+
+</details>
+
 ## 0.11.2 - 2026-12-21
 
 ### Features
