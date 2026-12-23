@@ -106,6 +106,7 @@ const modelProviderLogos: Partial<Record<ModelProvider, string>> = {
   cerebras: 'models/cerebras',
   'cloudflare-workers-ai': 'models/cloudflare',
   'cloudflare-ai-gateway': 'models/cloudflare',
+  'command-code': 'models/command-code',
   deepseek: 'models/deepseek',
   fireworks: 'models/fireworks',
   groq: 'models/groq',

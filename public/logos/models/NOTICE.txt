@@ -71,4 +71,13 @@ Local asset: bifrost.svg
 The five blocks of the PNG mark are redrawn as an SVG path on a 24-pixel
 grid, without the black background.
 
+Command Code
+Source: https://commandcode.ai/favicon/2024/safari-pinned-tab.svg
+Local asset: command-code.svg
+The mark is the provider's Safari pinned-tab icon. Its 700-unit view box is
+scaled to a 24-pixel grid; the trace metadata, fixed dimensions and absolute
+paint values are removed, and the fill uses currentColor.
+Attribution: Command Code. This asset is not covered by either bundled MIT
+license.
+
 Provider names and trademarks remain with their respective owners.
