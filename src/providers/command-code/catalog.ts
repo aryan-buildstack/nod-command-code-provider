@@ -68,17 +68,16 @@ function commandCodeModel(
       xhigh: efforts.includes('xhigh') ? 'xhigh' : null,
       max: efforts.includes('max') ? 'max' : null,
     },
-    ...(api === 'openai-completions'
-      ? {
-          compat: {
+    compat:
+      api === 'openai-completions'
+        ? {
             supportsStore: false,
             supportsDeveloperRole: false,
             supportsReasoningEffort: true,
             supportsStrictMode: false,
             maxTokensField: 'max_tokens' as const,
-          },
-        }
-      : {}),
+          }
+        : { forceAdaptiveThinking: true },
   } as Model<Api>;
 }
 

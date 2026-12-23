@@ -17411,6 +17411,7 @@ test('Command Code lists each model on the wire it supports and fills in bundled
   const claude = definitions.find((entry) => entry.choice.id === 'claude-sonnet-5-5')!;
   assert.equal(claude.spec.api, 'anthropic-messages');
   assert.equal(claude.spec.baseUrl, 'https://api.commandcode.ai/provider');
+  assert.deepEqual(claude.spec.compat, { forceAdaptiveThinking: true });
   assert.equal(claude.choice.contextWindow, 1_000_000);
   assert.deepEqual(claude.spec.cost, { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5 });
   assert.deepEqual(claude.choice.efforts, ['low', 'medium', 'high', 'xhigh', 'max']);
