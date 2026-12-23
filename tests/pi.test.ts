@@ -17899,3 +17899,228 @@ test(
     );
   },
 );
+
+test('Command Code lists each model on the wire it supports and fills in bundled metadata', async () => {
+  const transport: typeof fetch = async () =>
+    Response.json({
+      object: 'list',
+      data: [
+        {
+          id: 'claude-sonnet-5-5',
+          name: 'Claude Sonnet 5.5',
+          context_length: 1_000_000,
+          supported_endpoints: ['/messages'],
+        },
+        {
+          id: 'deepseek/deepseek-v4.1-flash',
+          name: 'DeepSeek V4.1 Flash',
+          context_length: 1_000_000,
+          supported_endpoints: ['/chat/completions', '/responses', '/messages'],
+        },
+        {
+          id: 'vendor/new-model',
+          name: 'Vendor New Model',
+          context_length: 123_456,
+          supported_endpoints: ['/responses'],
+        },
+      ],
+    });
+  const definitions = await createPiModelBackend({ fetch: transport }).catalog(
+    'command-code',
+    'api_key',
+    { type: 'api_key', key: 'fixture-command-code-key' },
+  );
+  const claude = definitions.find((entry) => entry.choice.id === 'claude-sonnet-5-5')!;
+  assert.equal(claude.spec.api, 'anthropic-messages');
+  assert.equal(claude.spec.baseUrl, 'https://api.commandcode.ai/provider');
+  assert.equal(claude.choice.contextWindow, 1_000_000);
+  assert.deepEqual(claude.spec.cost, { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5 });
+  assert.deepEqual(claude.choice.efforts, ['low', 'medium', 'high', 'xhigh', 'max']);
+  const deepseek = definitions.find((entry) => entry.choice.id === 'deepseek/deepseek-v4.1-flash')!;
+  assert.equal(deepseek.spec.api, 'openai-completions');
+  assert.deepEqual(deepseek.choice.efforts, ['low', 'high', 'max']);
+  const unknown = definitions.find((entry) => entry.choice.id === 'vendor/new-model')!;
+  assert.equal(unknown.spec.api, 'openai-completions');
+  assert.equal(unknown.choice.contextWindow, 123_456);
+  assert.deepEqual(unknown.spec.cost, { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
+  assert.deepEqual(unknown.choice.efforts, ['off']);
+
+  const bundled = await createPiModelBackend({
+    fetch: async () => new Response('{}', { status: 500 }),
+  }).catalog('command-code', 'api_key', { type: 'api_key', key: 'fixture-command-code-key' });
+  assert.ok(bundled.length > 50);
+  assert.ok(bundled.some((entry) => entry.choice.id === 'claude-sonnet-5-5'));
+  const offline = await createPiModelBackend().catalog('command-code', 'api_key');
+  assert.ok(offline.some((entry) => entry.choice.id === 'deepseek/deepseek-v4.1-flash'));
+});
+
+test('Command Code sends one stable session header per conversation', async () => {
+  const seen: Array<string | null> = [];
+  const transport: typeof fetch = async (_input, init) => {
+    seen.push(new Headers(init?.headers).get('CommandCode-Session-Id'));
+    return Response.json(
+      {
+        error: { type: 'invalid_request_error', code: 'unsupported_model', message: 'Synthetic.' },
+      },
+      { status: 400 },
+    );
+  };
+  const backend = createPiModelBackend({ fetch: transport });
+  const [definition] = await backend.catalog('command-code', 'api_key');
+  const ask = async (sessionId: string) => {
+    const { runtime, model } = await createPiModelRuntime(
+      {
+        provider: 'command-code',
+        method: 'api_key',
+        definition,
+        effort: 'medium',
+        read: async () => ({ type: 'api_key', key: 'fixture-command-code-key' }),
+      },
+      { sessionId },
+    );
+    await runtime
+      .streamSimple(
+        model,
+        {
+          systemPrompt: 'You are Nod.',
+          messages: [
+            { role: 'user', content: [{ type: 'text', text: 'Hello' }], timestamp: Date.now() },
+          ],
+        },
+        { fetch: transport, maxRetries: 0, reasoning: 'medium' },
+      )
+      .result()
+      .catch(() => undefined);
+  };
+  await ask('synthetic-session-a');
+  await ask('synthetic-session-a');
+  await ask('synthetic-session-b');
+  assert.deepEqual(seen, ['synthetic-session-a', 'synthetic-session-a', 'synthetic-session-b']);
+});
+
+test('Command Code derives an opaque session id per conversation', async () => {
+  const { commandCodeSessionId } = await import('../src/providers/command-code/session.ts');
+  const first = commandCodeSessionId('synthetic-session-a');
+  assert.equal(commandCodeSessionId('synthetic-session-a'), first);
+  assert.notEqual(commandCodeSessionId('synthetic-session-b'), first);
+  assert.match(first, /^[0-9a-f]{8}-[0-9a-f]{4}-8[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+  assert.ok(!first.includes('synthetic-session'));
+  assert.throws(() => commandCodeSessionId(''));
+});
+
+test('Command Code failures map to Nod failure kinds', async () => {
+  const { commandCodeError, commandCodeFailure } =
+    await import('../src/providers/command-code/errors.ts');
+  for (const [status, body, kind] of [
+    [
+      400,
+      { error: { type: 'invalid_request_error', code: 'unsupported_model', message: 'x' } },
+      'invalid_request',
+    ],
+    [
+      400,
+      { error: { type: 'invalid_request_error', code: 'session_id_required', message: 'x' } },
+      'invalid_request',
+    ],
+    [401, { error: { type: 'authentication_error', message: 'x' } }, 'authentication'],
+    [
+      403,
+      { error: { type: 'invalid_request_error', code: 'upgrade_required', message: 'x' } },
+      'permission',
+    ],
+    [
+      403,
+      { error: { type: 'invalid_request_error', code: 'model_region_unavailable', message: 'x' } },
+      'permission',
+    ],
+    [
+      403,
+      { error: { type: 'invalid_request_error', code: 'content_policy_refused', message: 'x' } },
+      'invalid_request',
+    ],
+    [
+      403,
+      { error: { type: 'invalid_request_error', code: 'upstream_refused', message: 'x' } },
+      'unavailable',
+    ],
+    [413, { error: { type: 'request_too_large', message: 'x' } }, 'context_too_large'],
+    [
+      422,
+      { error: { type: 'invalid_request_error', code: 'cmd_zdr_no_providers', message: 'x' } },
+      'invalid_request',
+    ],
+    [429, { error: { type: 'rate_limit_error', message: 'x' } }, 'rate_limited'],
+    [
+      502,
+      { error: { type: 'server_error', code: 'model_temporarily_unavailable', message: 'x' } },
+      'unavailable',
+    ],
+    [
+      502,
+      { error: { type: 'server_error', code: 'upstream_unavailable', message: 'x' } },
+      'unavailable',
+    ],
+    [503, { type: 'error', error: { type: 'overloaded_error', message: 'x' } }, 'unavailable'],
+    [500, { type: 'error', error: { type: 'api_error', message: 'x' } }, 'unavailable'],
+  ] as const) {
+    const text = JSON.stringify(body);
+    assert.deepEqual(commandCodeFailure(commandCodeError(text), status, text), { kind, status });
+  }
+  assert.equal(commandCodeError('Synthetic failure.'), undefined);
+  assert.equal(
+    commandCodeFailure(commandCodeError('Synthetic failure.'), 418, 'Synthetic failure.'),
+    undefined,
+  );
+  const embedded = commandCodeError(
+    'Command Code failed (HTTP 400): {"error":{"message":"Synthetic.","code":"session_id_required"}}',
+  );
+  assert.equal(embedded?.code, 'session_id_required');
+  assert.equal(embedded?.message, 'Synthetic.');
+});
+
+test('Command Code client keeps the service reason and redacts the key', async () => {
+  const { commandCodeChat } = await import('../src/providers/command-code/api.ts');
+  await assert.rejects(
+    commandCodeChat(
+      { model: 'claude-sonnet-5-5', messages: [] },
+      {
+        key: 'fixture-command-code-key',
+        sessionId: 'synthetic-session',
+        request: async () =>
+          Response.json(
+            {
+              error: {
+                type: 'invalid_request_error',
+                code: 'upgrade_required',
+                message: 'Synthetic refusal for fixture-command-code-key.',
+              },
+            },
+            { status: 403 },
+          ),
+      },
+    ),
+    (error: Error) =>
+      /Command Code failed \(HTTP 403\)/.test(error.message) &&
+      /Synthetic refusal/.test(error.message) &&
+      !error.message.includes('fixture-command-code-key'),
+  );
+  const seen: Array<Record<string, string>> = [];
+  await commandCodeChat(
+    { model: 'synthetic' },
+    {
+      key: 'fixture-command-code-key',
+      sessionId: 'synthetic-session',
+      request: async (_input, init) => {
+        const headers = new Headers(init?.headers);
+        seen.push({
+          session: headers.get('CommandCode-Session-Id') ?? '',
+          authorization: headers.get('authorization') ?? '',
+        });
+        return Response.json({ ok: true });
+      },
+    },
+  );
+  assert.deepEqual(seen, [
+    { session: 'synthetic-session', authorization: 'Bearer fixture-command-code-key' },
+  ]);
+});

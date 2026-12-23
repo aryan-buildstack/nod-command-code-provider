@@ -12,6 +12,7 @@ export const apiKeyModelProviders = [
   'cerebras',
   'cloudflare-workers-ai',
   'cloudflare-ai-gateway',
+  'command-code',
   'deepseek',
   'fireworks',
   'groq',
@@ -349,6 +350,7 @@ export const modelProviderNames = {
   cerebras: 'Cerebras',
   'cloudflare-workers-ai': 'Cloudflare Workers AI',
   'cloudflare-ai-gateway': 'Cloudflare AI Gateway',
+  'command-code': 'Command Code',
   deepseek: 'DeepSeek',
   fireworks: 'Fireworks AI',
   groq: 'Groq',
@@ -453,6 +455,11 @@ export const modelProviderInfo: Record<
     keyUrl: 'dash.cloudflare.com',
     env: 'CLOUDFLARE_AI_GATEWAY_API_KEY',
     catalog: 'account',
+  },
+  'command-code': {
+    keyUrl: 'commandcode.ai/settings/keys',
+    env: 'COMMAND_CODE_API_KEY',
+    catalog: 'bundled',
   },
   deepseek: {
     keyUrl: 'platform.deepseek.com/api_keys',

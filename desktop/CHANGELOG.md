@@ -6,6 +6,7 @@ Releases from before the rename to Nod are the `desktop-v*` [GitHub releases](ht
 
 ### Features
 
+- **models:** Add Command Code as a provider, with one stable session header per conversation, live model discovery, bundled prices and thinking levels, and its documented error kinds.
 - **privacy:** Show Analytics ID in settings for data deletion requests. [#2457](https://github.com/n8n-io/nod/pull/2457) (e88b724)
 - **vault:** Simplify the Vault page and add type filters. [#2463](https://github.com/n8n-io/nod/pull/2463) (1f1c205)
 - **web:** Split Settings → Memory into settings and Nod's memory. [#2451](https://github.com/n8n-io/nod/pull/2451) (316bb1b)

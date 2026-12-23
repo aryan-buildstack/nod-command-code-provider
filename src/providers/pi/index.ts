@@ -38,6 +38,7 @@ import {
   type ToolDefinition,
 } from '@earendil-works/pi-coding-agent';
 import { createPiModelRuntime } from './models.ts';
+import { commandCodeSessionId } from '../command-code/session.ts';
 import { createTurnFallback, modelKey } from './fallback.ts';
 import { largeResultSize, modelContext, toolResultView } from './context.ts';
 import { createContextOutput, toolOutputReference } from './context-output.ts';
@@ -715,6 +716,7 @@ export function createPiAgent(options: {
       const traces = options.traces;
       const runtimeOptions: Parameters<typeof createPiModelRuntime>[1] = {
         automatic: input.automatic,
+        sessionId: commandCodeSessionId(sessionId),
         sharedSystemPrompt: input.sharedSystemPrompt,
         helperContext: ephemeral ? () => input.ownerContext : undefined,
         trace:

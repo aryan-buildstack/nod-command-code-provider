@@ -28,6 +28,12 @@ import {
 import { appPages } from '../../shared/app-links.ts';
 import { ElevenLabsConnectionError, readElevenLabsVoices } from '../elevenlabs/speech.ts';
 import { openAIBaseUrl, openAIRequestError } from '../openai/api.ts';
+import { commandCodeCatalog, commandCodeFallbackModels } from '../command-code/catalog.ts';
+import {
+  commandCodeError,
+  commandCodeFailure,
+  type CommandCodeError,
+} from '../command-code/errors.ts';
 import type {
   ModelAccess,
   ModelBackend,
@@ -1014,9 +1020,12 @@ export function createPiModelBackend(options: { fetch?: typeof fetch } = {}): Mo
         throw new Error('This model provider is unavailable.');
       if (provider === 'compatible' || provider === 'bifrost')
         return endpointCatalog(provider, credential);
-      let local = assistantModels(
-        provider === 'ant-ling' ? [antLingModel] : (await runtime()).getModels(provider),
-      );
+      let local =
+        provider === 'command-code'
+          ? commandCodeFallbackModels
+          : assistantModels(
+              provider === 'ant-ling' ? [antLingModel] : (await runtime()).getModels(provider),
+            );
       if (provider === 'openai') {
         const own = openAIModels(credential?.type === 'api_key' ? credential.region : undefined);
         local = [...local.filter((m) => !own.some(({ id }) => id === m.id)), ...own];
@@ -1347,6 +1356,7 @@ export async function createPiModelRuntime(
     reportCacheUsage,
     sharedSystemPrompt,
     helperContext,
+    sessionId,
     automatic = false,
   }: {
     trace?: (call: PiModelCall) => void;
@@ -1354,6 +1364,7 @@ export async function createPiModelRuntime(
     reportCacheUsage?: (usage: ProviderUsageEvent) => void;
     sharedSystemPrompt?: string;
     helperContext?: () => string | undefined;
+    sessionId?: string;
     automatic?: boolean;
   } = {},
 ) {
@@ -1531,6 +1542,7 @@ export async function createPiModelRuntime(
     let status: number | undefined;
     let transportCause: string | undefined;
     let requestFailure: ModelFailure | undefined;
+    let upstreamError: CommandCodeError | undefined;
     let completeRequest: ((error?: string, status?: number) => Promise<void>) | undefined;
     let settleBudget: ((spentUsd: number | null) => Promise<void>) | undefined;
     const silence = new AbortController();
@@ -1566,6 +1578,8 @@ export async function createPiModelRuntime(
       access.provider === 'cloudflare-ai-gateway' ||
       (access.provider === 'openai' && !subscription) ||
       Boolean(usage);
+    const commandCode = access.provider === 'command-code';
+    const sendHeaders = guardedFetch || commandCode;
     const replay = usesServerAddress(access.provider)
       ? { ...sent, messages: portableToolCallIds(sent.messages, target.id) }
       : sent;
@@ -1616,7 +1630,7 @@ export async function createPiModelRuntime(
               phase = 'request';
               const response = await (claudeTransport ?? options?.fetch ?? nodFetch)(input, {
                 ...init,
-                ...(guardedFetch ? { headers, redirect: 'error' } : {}),
+                ...(sendHeaders ? { headers, ...(guardedFetch ? { redirect: 'error' } : {}) } : {}),
                 ...(access.provider === 'compatible'
                   ? {
                       dispatcher: (endpointConnections ??= new Dispatcher1Wrapper(
@@ -1639,6 +1653,13 @@ export async function createPiModelRuntime(
               });
               phase = 'response';
               status = response.status;
+              if (commandCode && !response.ok) {
+                const text = await response
+                  .clone()
+                  .text()
+                  .catch(() => '');
+                upstreamError = commandCodeError(text.slice(0, 16_384));
+              }
               return usage ? usage.response(response) : response;
             },
           }
@@ -1716,6 +1737,12 @@ export async function createPiModelRuntime(
             event.error.errorMessage = `${modelProviderNames[access.provider]} ${quiet.streaming ? 'stopped responding' : 'sent no response'} for ${quiet.ms / 1000} seconds, so the request timed out.`;
           }
           let failure = requestFailure;
+          if (!failure && commandCode)
+            failure = commandCodeFailure(
+              upstreamError,
+              status,
+              event.type === 'error' ? event.error.errorMessage : undefined,
+            );
           if (event.type === 'error') {
             const error = event.error;
             if (
