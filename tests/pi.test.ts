@@ -4,6 +4,7 @@ import type { Context, UserMessage } from '@earendil-works/pi-ai';
 import { ModelAuthError, type ModelAccess } from '../src/ports/models.ts';
 import { createPiModelBackend, createPiModelRuntime } from '../src/providers/pi/models.ts';
 import {
+  checkClaudeCli,
   claudeCliRefresh,
   claudeInvocation,
   claudeSignIn,
@@ -16,7 +17,7 @@ import { presentationSchema, type Presentation } from '../src/shared/presentatio
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { chmod, mkdir, mkdtemp, readdir, readFile, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { syncBuiltinESMExports } from 'node:module';
@@ -63,6 +64,7 @@ import type { ProviderUsageEvent } from '../src/ports/provider-usage.ts';
 import { createSandbox } from '../src/providers/pi/sandbox.ts';
 import { createAgentRuntime } from '../src/runtime/index.ts';
 import { inlineAppResult, noMailCheck } from '../src/server/integration-result.ts';
+import { createMailCheck } from '../src/server/mail-check.ts';
 import { createCommandRedactor } from '../src/server/redaction.ts';
 import type { WorkspaceCommandRecord } from '../src/shared/execution.ts';
 import { Type } from '@sinclair/typebox';
@@ -10891,7 +10893,7 @@ test('native OpenAI model discovery and requests keep each connection in its reg
         assert.equal(new Headers(init?.headers).get('authorization'), null);
         if (!available) throw new Error('Synthetic pi.dev outage.');
         return Response.json([
-          catalogEntry('openai', 'gpt-6.3-astra', 4),
+          catalogEntry('openai', 'gpt-fixture-astra', 4),
           catalogEntry('openai', 'gpt-6.3-unlisted', 1),
           { ...catalogEntry('openai', 'gpt-6.3-broken', 1), cost: { input: -1 } },
         ]);
@@ -10907,6 +10909,7 @@ test('native OpenAI model discovery and requests keep each connection in its reg
           'gpt-6.2-astra',
           'gpt-6.3-astra',
           'gpt-6.3-broken',
+          'gpt-fixture-astra',
           'gpt-6-luna',
           'gpt-audio-1.5',
         ].map((id) => ({ id })),
@@ -10924,6 +10927,7 @@ test('native OpenAI model discovery and requests keep each connection in its reg
         'gpt-6.2-sol',
         'gpt-6.3-astra',
         'gpt-audio-1.5',
+        'gpt-fixture-astra',
       ]);
       for (const definition of definitions) {
         assert.equal(definition.spec.baseUrl, openAIBaseUrl(region));
@@ -10939,7 +10943,7 @@ test('native OpenAI model discovery and requests keep each connection in its reg
           effort: audio ? 'off' : 'low',
           read: async () => credential,
         });
-        if (/^gpt-6\.[23]-/.test(definition.choice.id)) {
+        if (/^gpt-(6\.[23]|fixture)-/.test(definition.choice.id)) {
           for (const input of [100_000, 300_000]) {
             const usage = {
               input,
@@ -10997,7 +11001,7 @@ test('native OpenAI model discovery and requests keep each connection in its reg
   const reused = await Promise.all(
     saved.map(async (models) =>
       (await backend.catalog('openai', 'api_key', europe, models))
-        .filter(({ choice }) => choice.id === 'gpt-6.3-astra')
+        .filter(({ choice }) => choice.id === 'gpt-fixture-astra')
         .map(({ spec }) => spec.baseUrl),
     ),
   );
@@ -11012,7 +11016,7 @@ test('ChatGPT discovery preserves account visibility and reasoning controls thro
     fetch: async (input, init) => {
       if (String(input).startsWith('https://pi.dev/')) {
         assert.equal(new Headers(init?.headers).get('authorization'), null);
-        return Response.json([catalogEntry('openai', 'gpt-6.3-astra', 4)]);
+        return Response.json([catalogEntry('openai', 'gpt-fixture-astra', 4)]);
       }
       assert.equal(String(input), 'https://api.openai.com/v1/models');
       assert.equal(new Headers(init?.headers).get('authorization'), `Bearer ${credential.access}`);
@@ -11021,9 +11025,10 @@ test('ChatGPT discovery preserves account visibility and reasoning controls thro
           ? [
               { slug: 'gpt-6.2-sol', visibility: hidden ? 'hide' : 'list' },
               { id: 'gpt-6.2-astra' },
+              { slug: 'gpt-6.3-astra', visibility: 'list' },
               { slug: 'gpt-6-astra', visibility: 'list' },
               { slug: 'gpt-6-luna', visibility: 'hide' },
-              { slug: 'gpt-6.3-astra', visibility: hidden ? 'hide' : 'list' },
+              { slug: 'gpt-fixture-astra', visibility: hidden ? 'hide' : 'list' },
               { slug: 'fixture-unsupported-model', visibility: 'list' },
             ]
           : [],
@@ -11036,6 +11041,7 @@ test('ChatGPT discovery preserves account visibility and reasoning controls thro
     'gpt-6.2-astra',
     'gpt-6.2-sol',
     'gpt-6.3-astra',
+    'gpt-fixture-astra',
   ]);
   for (const definition of definitions) {
     const { runtime, model } = await createPiModelRuntime({
@@ -11078,7 +11084,7 @@ test('ChatGPT discovery preserves account visibility and reasoning controls thro
     (await backend.catalog('openai', 'subscription', credential))
       .map(({ choice }) => choice.id)
       .sort(),
-    ['gpt-6-astra', 'gpt-6.2-astra'],
+    ['gpt-6-astra', 'gpt-6.2-astra', 'gpt-6.3-astra'],
   );
   listed = false;
   assert.deepEqual(await backend.catalog('openai', 'subscription', credential), []);
@@ -11866,6 +11872,7 @@ test('native account catalogs never send a provider key to a different service o
   ] as const;
   for (const [provider, destination] of cases) {
     let status = 200;
+    let published = ['none', 'low'];
     const key = `fixture-${provider}-key`;
     const backend = createPiModelBackend({
       fetch: async (input, init) => {
@@ -11885,7 +11892,7 @@ test('native account catalogs never send a provider key to a different service o
           );
         const [allowed, unavailable] = await backend.catalog(provider, 'api_key');
         const data = [
-          { id: allowed.choice.id, reasoning: { supported_efforts: ['none', 'low'] } },
+          { id: allowed.choice.id, reasoning: { supported_efforts: published } },
           { id: unavailable.choice.id, active: false },
           { id: 'models/../../private' },
         ];
@@ -11895,8 +11902,14 @@ test('native account catalogs never send a provider key to a different service o
     const models = await backend.catalog(provider, 'api_key', { type: 'api_key', key });
     assert.equal(models.length, 1);
     assert.equal(models[0].spec.provider, provider);
-    if (models[0].spec.api === 'openai-completions')
+    if (models[0].spec.api === 'openai-completions') {
       assert.deepEqual(models[0].choice.efforts, ['off', 'low'], provider);
+      for (const word of ['none', 'off']) {
+        published = [word, 'low'];
+        const [model] = await backend.catalog(provider, 'api_key', { type: 'api_key', key });
+        assert.equal((model.spec.thinkingLevelMap as Record<string, unknown>).off, word, provider);
+      }
+    }
     for (status of [401, 403, 429, 503, 307]) {
       await assert.rejects(
         backend.catalog(provider, 'api_key', { type: 'api_key', key }),
@@ -15199,7 +15212,7 @@ test('Anthropic workspace connections keep discovery and inference bound to the 
     const headers = new Headers(init?.headers);
     if (url.origin === 'https://pi.dev') {
       assert.equal(headers.get('x-api-key') ?? headers.get('anthropic-workspace-id'), null);
-      return Response.json([catalogEntry('anthropic', 'claude-sonnet-5-6', 1)]);
+      return Response.json([catalogEntry('anthropic', 'claude-sonnet-5-7', 1)]);
     }
     assert.equal(url.origin, 'https://api.anthropic.com');
     const key = headers.get('x-api-key')!;
@@ -15233,11 +15246,11 @@ test('Anthropic workspace connections keep discovery and inference bound to the 
       );
     if (url.pathname === '/v1/models') {
       assert.equal(init?.redirect, 'error');
-      return Response.json({ data: [{ id: 'claude-sonnet-5-5' }, { id: 'claude-sonnet-5-6' }] });
+      return Response.json({ data: [{ id: 'claude-sonnet-5-5' }, { id: 'claude-sonnet-5-7' }] });
     }
     assert.equal(url.pathname, '/v1/messages');
     const body = JSON.parse(String(init?.body));
-    assert.equal(body.model, 'claude-sonnet-5-6');
+    assert.equal(body.model, 'claude-sonnet-5-7');
     assert.equal(body.metadata, undefined);
     const tool = body.tools.find(({ name }: { name: string }) => name === 'fixture_read');
     assert.ok(tool);
@@ -15249,7 +15262,7 @@ test('Anthropic workspace connections keep discovery and inference bound to the 
           id: 'msg_fixture',
           type: 'message',
           role: 'assistant',
-          model: 'claude-sonnet-5-6',
+          model: 'claude-sonnet-5-7',
           content: [],
           stop_reason: null,
           stop_sequence: null,
@@ -15274,7 +15287,7 @@ test('Anthropic workspace connections keep discovery and inference bound to the 
   const backend = createPiModelBackend({ fetch: transport });
   let credential = modelKeyCredential('anthropic', 'sk-ant-api-fixture-scoped', {});
   const definition = (await backend.catalog('anthropic', 'api_key', credential)).find(
-    ({ choice }) => choice.id === 'claude-sonnet-5-6',
+    ({ choice }) => choice.id === 'claude-sonnet-5-7',
   );
   assert.ok(definition);
   const { runtime, model } = await createPiModelRuntime({
@@ -15314,7 +15327,7 @@ test('Anthropic workspace connections keep discovery and inference bound to the 
     );
     assert.deepEqual(
       models.map(({ choice }) => choice.id),
-      ['claude-sonnet-5-5', 'claude-sonnet-5-6'],
+      ['claude-sonnet-5-5', 'claude-sonnet-5-7'],
     );
     assert.ok(!JSON.stringify(models).includes('wrkspc_'));
     const result = await runtime.completeSimple(
@@ -15875,6 +15888,106 @@ test('compatible servers offer the effort levels they publish for each model', a
       'gateway-malformed-reasoning': ['off'],
     },
   );
+});
+
+test('mail checks with effort off send the word a compatible server publishes for off', async (t) => {
+  const original = globalThis.fetch;
+  t.after(() => (globalThis.fetch = original));
+  const published: Record<string, string[]> = {
+    'gateway-says-off': ['off', 'low', 'high'],
+    'gateway-says-none': ['none', 'low', 'high'],
+    'gateway-says-both': ['none', 'off', 'low'],
+    'gateway-no-off': ['low', 'high'],
+  };
+  const accepted: Record<string, string[]> = {
+    ...published,
+    'studio-model': ['none', 'low', 'medium', 'high'],
+  };
+  const sent: Record<string, Array<string | undefined>> = {};
+  globalThis.fetch = async (input, init) => {
+    const request = new Request(input, init);
+    const path = new URL(request.url).pathname;
+    if (path === '/v1/models')
+      return Response.json({
+        data: [
+          ...Object.entries(published).map(([id, efforts]) => ({
+            id,
+            context_length: 32768,
+            reasoning: { supported_efforts: efforts },
+          })),
+          { id: 'studio-model', context_length: 32768 },
+        ],
+      });
+    if (path === '/api/v1/models')
+      return Response.json({
+        models: [
+          {
+            key: 'studio-model',
+            type: 'llm',
+            capabilities: {
+              vision: false,
+              trained_for_tool_use: true,
+              reasoning: { allowed_options: ['off', 'on'] },
+            },
+          },
+        ],
+      });
+    if (path !== '/v1/chat/completions') return new Response(null, { status: 404 });
+    const body = (await request.json()) as { model: string; reasoning_effort?: string };
+    (sent[body.model] ??= []).push(body.reasoning_effort);
+    if (
+      body.reasoning_effort !== undefined &&
+      !accepted[body.model].includes(body.reasoning_effort)
+    )
+      return Response.json(
+        { error: { message: 'Invalid value for reasoning_effort.' } },
+        { status: 400 },
+      );
+    return reply({ role: 'assistant', content: '{"access":false}' });
+  };
+  const credential = { type: 'endpoint' as const, url: 'http://127.0.0.1:1/v1' };
+  const definitions = await createPiModelBackend({ fetch: globalThis.fetch }).catalog(
+    'compatible',
+    'api_key',
+    credential,
+  );
+  assert.deepEqual(
+    Object.fromEntries(definitions.map((entry) => [entry.choice.id, entry.choice.efforts])),
+    {
+      'gateway-says-off': ['off', 'low', 'high'],
+      'gateway-says-none': ['off', 'low', 'high'],
+      'gateway-says-both': ['off', 'low'],
+      'gateway-no-off': ['low', 'high'],
+      'studio-model': ['off', 'high'],
+    },
+  );
+  for (const definition of definitions) {
+    const check = createMailCheck({
+      curator: createPiMemoryCurator({
+        provider: 'compatible',
+        configured: () => true,
+        resolve: async () => ({
+          provider: 'compatible',
+          method: 'api_key',
+          definition,
+          effort: 'off',
+          read: async () => credential,
+        }),
+      }),
+    });
+    assert.deepEqual(
+      await check([{ from: 'shop@example.test', subject: 'Receipt', text: 'Order dispatched.' }]),
+      [false],
+      definition.choice.id,
+    );
+  }
+  assert.deepEqual(sent, {
+    'gateway-says-off': ['off'],
+    'gateway-says-none': ['none'],
+    'gateway-says-both': ['none'],
+    'gateway-no-off': [undefined],
+    'studio-model': ['none'],
+  });
 });
 
 test('Bifrost models take prices and long-input prices from the Bifrost price sheet under Bifrost names', async () => {
@@ -17582,10 +17695,10 @@ test(
     const directory = await mkdtemp(join(tmpdir(), 'nod-claude-picker-'));
     const command = join(directory, 'claude');
     const listed = [
-      { value: 'default', resolvedModel: 'claude-opus-5-6' },
-      { value: 'opus', resolvedModel: 'claude-opus-5-6' },
+      { value: 'default', resolvedModel: 'claude-opus-5-7' },
+      { value: 'opus', resolvedModel: 'claude-opus-5-7' },
       { value: 'fable', resolvedModel: 'claude-fable-5-2' },
-      { value: 'sonnet', resolvedModel: 'claude-sonnet-5-6' },
+      { value: 'sonnet', resolvedModel: 'claude-sonnet-5-7' },
       { value: 'haiku', resolvedModel: 'claude-haiku-5-5' },
     ];
     await writeFile(
@@ -17610,7 +17723,7 @@ process.stdin.once('data', () => console.log(${JSON.stringify(
         assert.equal(String(input), 'https://pi.dev/api/models/providers/anthropic?types=chat');
         return available
           ? Response.json(
-              ['claude-opus-5-6', 'claude-sonnet-5-6', 'claude-opus-5-7'].map((id) =>
+              ['claude-opus-5-7', 'claude-sonnet-5-7', 'claude-opus-5-8'].map((id) =>
                 catalogEntry('anthropic', id, 1),
               ),
             )
@@ -17628,10 +17741,10 @@ process.stdin.once('data', () => console.log(${JSON.stringify(
     assert.deepEqual(loaded.map(({ id }) => id).sort(), [
       'claude-fable-5-2',
       'claude-haiku-5-5',
-      'claude-opus-5-6',
-      'claude-sonnet-5-6',
+      'claude-opus-5-7',
+      'claude-sonnet-5-7',
     ]);
-    assert.equal(defaultModel('anthropic', loaded, 'subscription')?.id, 'claude-opus-5-6');
+    assert.equal(defaultModel('anthropic', loaded, 'subscription')?.id, 'claude-opus-5-7');
     available = false;
     assert.deepEqual((await choices()).map(({ id }) => id).sort(), [
       'claude-fable-5-2',
@@ -17868,6 +17981,359 @@ test(
       }),
       customBin,
     );
+  },
+);
+
+const systemClaude = ['/opt/homebrew/bin/claude', '/usr/local/bin/claude'].some((path) =>
+  existsSync(path),
+);
+
+const claudeFolderVariables = [
+  'NOD_CLAUDE_PATH',
+  'USERPROFILE',
+  'PNPM_HOME',
+  'NVM_DIR',
+  'FNM_DIR',
+  'XDG_DATA_HOME',
+  'MISE_DATA_DIR',
+  'ASDF_DATA_DIR',
+];
+
+test(
+  'Claude plan sign-in reads an updated Claude Code again after its version call failed or timed out, and names the copies it refuses',
+  {
+    skip:
+      process.platform === 'win32'
+        ? 'POSIX install folders'
+        : systemClaude && 'a system Claude Code would be checked',
+  },
+  async (t) => {
+    const home = await mkdtemp(join(tmpdir(), 'nod-claude-recheck-'));
+    t.after(() => rm(home, { recursive: true, force: true }));
+    const env = { HOME: home, PATH: join(home, 'empty') };
+    const { signal } = new AbortController();
+    const outdated = join(home, '.local/bin/claude');
+    const updated = join(home, '.claude/local/claude');
+    const marker = join(home, 'started');
+    await mkdir(path.dirname(outdated), { recursive: true });
+    await mkdir(path.dirname(updated), { recursive: true });
+    await writeFile(outdated, '#!/bin/sh\necho "2.1.100 (Claude Code)"\n');
+    await writeFile(
+      updated,
+      `#!/bin/sh\nif [ "$1" = auth ]; then echo '{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstParty","email":"fixture@example.com"}'; exit 0; fi\nif [ ! -e "${marker}" ]; then : > "${marker}"; echo "env: node: No such file or directory" >&2; exit 127; fi\necho "2.1.300 (Claude Code)"\n`,
+    );
+    await chmod(outdated, 0o755);
+    await chmod(updated, 0o755);
+    const refused =
+      (reason: string, ...parts: RegExp[]) =>
+      (error: unknown) =>
+        error instanceof ModelAuthError &&
+        (error.cause as { reason?: string }).reason === reason &&
+        !error.message.includes(home) &&
+        parts.every((part) => part.test(error.message));
+    const signIn = async (run: () => Promise<void>) => {
+      const previous = { ...process.env };
+      Object.assign(process.env, env);
+      for (const name of claudeFolderVariables) delete process.env[name];
+      try {
+        await run();
+      } finally {
+        for (const key of Object.keys(process.env)) if (!(key in previous)) delete process.env[key];
+        Object.assign(process.env, previous);
+      }
+    };
+    await signIn(async () => {
+      await assert.rejects(
+        claudeSignIn({ signal }),
+        refused(
+          'claude_cli_unreadable',
+          /2\.1\.100 at ~\/\.local\/bin\/claude is too old/,
+          /~\/\.claude\/local\/claude, because it exited with code 127 \(env: node: No such file or directory\)/,
+        ),
+      );
+      const retry = await claudeSignIn({ signal });
+      assert.equal((await retry.result).type, 'claude_cli');
+    });
+    assert.equal(await checkClaudeCli(signal, env, 'linux'), updated);
+    assert.equal(resolveClaudeCli(env, 'linux'), updated);
+    const slowMarker = join(home, 'slow-started');
+    await writeFile(
+      updated,
+      `#!/bin/sh\nif [ ! -e "${slowMarker}" ]; then : > "${slowMarker}"; exec sleep 5; fi\necho "2.1.300 (Claude Code)"\n`,
+    );
+    await assert.rejects(
+      checkClaudeCli(signal, env, 'linux', 300),
+      refused(
+        'claude_cli_unreadable',
+        /~\/\.claude\/local\/claude, because it did not answer within 0\.3 seconds/,
+      ),
+    );
+    assert.equal(await checkClaudeCli(signal, env, 'linux', 300), updated);
+    await rm(updated);
+    await signIn(() =>
+      assert.rejects(
+        claudeSignIn({ signal }),
+        refused(
+          'claude_cli_outdated',
+          /^Claude Code 2\.1\.100 at ~\/\.local\/bin\/claude is too old; Nod needs/,
+        ),
+      ),
+    );
+    await assert.rejects(
+      checkClaudeCli(signal, env, 'linux'),
+      (error: Error) => !error.message.includes('could not read'),
+    );
+  },
+);
+
+async function claudeCopies(t: TestContext, scripts: Record<string, string>) {
+  const home = await mkdtemp(join(tmpdir(), 'nod-claude-copies-'));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const paths: Record<string, string> = {};
+  for (const [name, script] of Object.entries(scripts)) {
+    paths[name] = join(home, name, 'claude');
+    await mkdir(join(home, name));
+    await writeFile(paths[name], `#!/bin/sh\n${script.replaceAll('$HOME_DIR', home)}\n`, {
+      mode: 0o755,
+    });
+  }
+  const env = {
+    HOME: home,
+    PATH: Object.keys(scripts)
+      .map((name) => join(home, name))
+      .join(path.delimiter),
+  };
+  return { home, env, paths };
+}
+
+function useEnv(t: TestContext, values: Record<string, string | undefined>) {
+  for (const [name, value] of Object.entries(values)) {
+    const previous = process.env[name];
+    if (value === undefined) delete process.env[name];
+    else process.env[name] = value;
+    t.after(() => {
+      if (previous === undefined) delete process.env[name];
+      else process.env[name] = previous;
+    });
+  }
+}
+
+async function until(done: () => boolean, label: string) {
+  for (let wait = 0; wait < 250; wait++) {
+    if (done()) return;
+    await setTimeout(20);
+  }
+  assert.fail(label);
+}
+
+const hungVersion =
+  'if [ "$1" = --version ]; then echo $$ >> "$HOME_DIR/pids"; sleep 30 & echo $! >> "$HOME_DIR/pids"; wait; exit; fi';
+
+const startedPids = (home: string) =>
+  existsSync(join(home, 'pids'))
+    ? readFileSync(join(home, 'pids'), 'utf8').trim().split('\n').map(Number)
+    : [];
+
+const gone = (pid: number) => {
+  try {
+    process.kill(pid, 0);
+    return false;
+  } catch {
+    return true;
+  }
+};
+
+test(
+  'Claude plan sign-in uses the first Claude Code copy when it cannot report its version and another copy is old',
+  {
+    skip:
+      process.platform === 'win32'
+        ? 'POSIX install folders'
+        : systemClaude && 'a system Claude Code would be checked',
+  },
+  async (t) => {
+    const status = JSON.stringify({
+      loggedIn: true,
+      authMethod: 'claude.ai',
+      apiProvider: 'firstParty',
+      email: 'first-copy@example.com',
+    });
+    const { env, paths } = await claudeCopies(t, {
+      first: `if [ "$1" = --version ]; then exit 3; fi\necho '${status}'`,
+      second: 'echo "2.1.100 (Claude Code)"',
+    });
+    useEnv(t, {
+      ...Object.fromEntries(claudeFolderVariables.map((name) => [name, undefined])),
+      ...env,
+    });
+    const { signal } = new AbortController();
+    assert.equal(await checkClaudeCli(signal), paths.first);
+    assert.equal(resolveClaudeCli(), paths.first);
+    const credential = await (await claudeSignIn({ signal })).result;
+    assert.equal(credential.type === 'claude_cli' && credential.email, 'first-copy@example.com');
+  },
+);
+
+test(
+  'Claude plan sign-in stops hung Claude Code copies without blocking Nod, and does not start with them again',
+  {
+    skip:
+      process.platform === 'win32'
+        ? 'POSIX install folders'
+        : systemClaude && 'a system Claude Code would be checked',
+  },
+  async (t) => {
+    const { home, env, paths } = await claudeCopies(t, {
+      first: hungVersion,
+      second: hungVersion,
+      third: 'echo "2.1.300 (Claude Code)"',
+    });
+    const { signal } = new AbortController();
+    let ticks = 0;
+    const timer = setInterval(() => ticks++, 20);
+    t.after(() => clearInterval(timer));
+    assert.equal(await checkClaudeCli(signal, env, 'linux', 1000), paths.third);
+    assert.ok(ticks > 5);
+    const pids = startedPids(home);
+    assert.equal(pids.length, 4);
+    await until(() => pids.every(gone), 'A timed-out version check left a process running.');
+    assert.equal(resolveClaudeCli(env, 'linux'), paths.third);
+    await writeFile(paths.third, '#!/bin/sh\necho "2.1.301 (Claude Code)"\n');
+    assert.equal(await checkClaudeCli(signal, env, 'linux', 1000), paths.third);
+    assert.equal(startedPids(home).length, 4);
+  },
+);
+
+test(
+  'Claude plan sign-in runs no other Claude Code copy when the first one is current but slow',
+  {
+    skip:
+      process.platform === 'win32'
+        ? 'POSIX install folders'
+        : systemClaude && 'a system Claude Code would be checked',
+  },
+  async (t) => {
+    const { home, env, paths } = await claudeCopies(t, {
+      first: 'sleep 1.5; echo "2.1.300 (Claude Code)"',
+      second: ': > "$HOME_DIR/second-ran"; echo "2.1.300 (Claude Code)"',
+    });
+    assert.equal(
+      await checkClaudeCli(new AbortController().signal, env, 'linux', 2800),
+      paths.first,
+    );
+    assert.equal(existsSync(join(home, 'second-ran')), false);
+  },
+);
+
+test(
+  'Claude plan sign-in gives a slow current Claude Code copy its full time after a slow old one',
+  {
+    skip:
+      process.platform === 'win32'
+        ? 'POSIX install folders'
+        : systemClaude && 'a system Claude Code would be checked',
+  },
+  async (t) => {
+    const { env, paths } = await claudeCopies(t, {
+      first: 'sleep 1.5; echo "2.1.100 (Claude Code)"',
+      second: 'sleep 1.5; echo "2.1.300 (Claude Code)"',
+    });
+    assert.equal(
+      await checkClaudeCli(new AbortController().signal, env, 'linux', 2800),
+      paths.second,
+    );
+  },
+);
+
+test(
+  'Claude plan sign-in accepts Claude Code after an update that leaves its launcher file unchanged',
+  {
+    skip:
+      process.platform === 'win32'
+        ? 'POSIX install folders'
+        : systemClaude && 'a system Claude Code would be checked',
+  },
+  async (t) => {
+    const { home, env, paths } = await claudeCopies(t, {
+      launcher: '. "$HOME_DIR/installed"',
+    });
+    const { signal } = new AbortController();
+    await writeFile(join(home, 'installed'), 'echo "2.1.100 (Claude Code)"\n');
+    await assert.rejects(checkClaudeCli(signal, env, 'linux'), /2\.1\.100 .* is too old/);
+    await writeFile(join(home, 'installed'), 'echo "2.1.300 (Claude Code)"\n');
+    assert.equal(await checkClaudeCli(signal, env, 'linux'), paths.launcher);
+  },
+);
+
+test(
+  'Canceling Claude plan sign-in stops its version and status checks and never opens the login',
+  { skip: process.platform === 'win32' ? 'fake CLI uses a POSIX shell' : false },
+  async (t) => {
+    const { home, paths } = await claudeCopies(t, {
+      hung: `${hungVersion}\n: > "$HOME_DIR/called"`,
+      status:
+        'case "$1 $2" in "--version ") echo "2.1.300 (Claude Code)";; "auth status") : > "$HOME_DIR/asked"; sleep 1; echo \'{"loggedIn":false}\';; *) : > "$HOME_DIR/called";; esac',
+    });
+    useEnv(t, { NOD_CLAUDE_PATH: undefined });
+    const canceled = async (command: string, ready: () => boolean) => {
+      process.env.NOD_CLAUDE_PATH = command;
+      const controller = new AbortController();
+      const refused = assert.rejects(claudeSignIn({ signal: controller.signal }), {
+        name: 'AbortError',
+      });
+      await until(ready, 'Claude Code did not start.');
+      controller.abort();
+      const aborted = Date.now();
+      await refused;
+      return Date.now() - aborted;
+    };
+    assert.ok((await canceled(paths.hung, () => startedPids(home).length === 2)) < 1000);
+    const pids = startedPids(home);
+    await until(() => pids.every(gone), 'A canceled version check left a process running.');
+    await canceled(paths.status, () => existsSync(join(home, 'asked')));
+    await setTimeout(200);
+    assert.equal(existsSync(join(home, 'called')), false);
+  },
+);
+
+test(
+  'Claude plan sign-in removes credentials from a Claude Code version error before shortening it',
+  {
+    skip:
+      process.platform === 'win32'
+        ? 'POSIX install folders'
+        : systemClaude && 'a system Claude Code would be checked',
+  },
+  async (t) => {
+    const password = `fixture-password-${'p'.repeat(80)}`;
+    const { env } = await claudeCopies(t, {
+      first: 'echo "2.1.100 (Claude Code)"',
+      second: `echo "${'x'.repeat(150)} http://fixture-user:${password}@proxy.example:8080" >&2; exit 7`,
+    });
+    await assert.rejects(
+      checkClaudeCli(new AbortController().signal, env, 'linux'),
+      (error: Error) => {
+        assert.match(error.message, /it exited with code 7 \(x{150} http:\/\/\[redacted\]@proxy/);
+        assert.doesNotMatch(error.message, /fixture-user|fixture-password/);
+        return true;
+      },
+    );
+  },
+);
+
+test(
+  'Claude plan sign-in removes credentials from the output of a login that did not finish',
+  { skip: process.platform === 'win32' ? 'fake CLI uses a POSIX shell' : false },
+  async (t) => {
+    const password = `fixture-password-${'p'.repeat(420)}`;
+    const { paths } = await claudeCopies(t, {
+      broken: `echo "proxy failed http://fixture-user:${password}@proxy.example:8080" >&2; exit 7`,
+    });
+    useEnv(t, { NOD_CLAUDE_PATH: paths.broken });
+    const { result } = await claudeSignIn({ signal: new AbortController().signal });
+    await assert.rejects(result, {
+      message: 'Claude sign-in did not finish. proxy failed http://[redacted]@proxy.example:8080',
+    });
   },
 );
 

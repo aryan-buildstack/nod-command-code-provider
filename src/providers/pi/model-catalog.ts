@@ -50,16 +50,17 @@ export function listedEfforts(entry: z.infer<typeof gatewayModel>) {
 }
 
 export function effortMap(values: (string | boolean)[] = [], mandatory = false) {
-  const offered = values.map((value) => (value === false || value === 'off' ? 'none' : value));
+  const offered = values.map((value) => (value === false ? 'none' : value));
   if (!levels.some((level) => offered.includes(level))) {
     if (!offered.includes(true) && !offered.includes('on')) return;
     offered.push('high');
   }
+  const off = mandatory ? undefined : ['none', 'off'].find((value) => offered.includes(value));
   return Object.fromEntries(
-    ['off', ...levels].map((level) => {
-      const value = level === 'off' ? 'none' : level;
-      return [level, offered.includes(value) && !(mandatory && level === 'off') ? value : null];
-    }),
+    ['off', ...levels].map((level) => [
+      level,
+      (level === 'off' ? off : offered.includes(level) ? level : undefined) ?? null,
+    ]),
   );
 }
 
@@ -257,6 +258,11 @@ export function openAIModels(region: OpenAIRegion = 'global'): Model<'openai-res
     {
       id: 'gpt-6.2-astra',
       name: 'GPT-6.2 Astra',
+      cost: { input: 8, output: 40, cacheRead: 0.4, cacheWrite: 10 },
+    },
+    {
+      id: 'gpt-6.3-astra',
+      name: 'GPT-6.3 Astra',
       cost: { input: 8, output: 40, cacheRead: 0.4, cacheWrite: 10 },
     },
   ].map((model) => ({
